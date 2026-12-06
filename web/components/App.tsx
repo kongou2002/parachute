@@ -27,8 +27,9 @@ import {
 } from "@/lib/program";
 import { liquidationPrice, touchProbability, yesPrice } from "@/lib/pricing";
 import { T, type Lang } from "@/lib/i18n";
+import { Markets, type Market } from "./Markets";
 
-type Tab = "protect" | "covers" | "earn";
+type Tab = "protect" | "markets" | "covers" | "earn";
 type Toast = { id: number; title: string; body: string; kind?: "g" | "b"; sig?: string };
 
 const DURATIONS = [
@@ -235,6 +236,28 @@ export function App() {
     if (sig) toast({ title: t.tFaucet, body: "+1,000 USDC", kind: "g", sig });
   }
 
+  async function betYes(m: Market, stake: number, coverage: number, premium: number) {
+    if (!wallet.publicKey) return;
+    const fresh = await loadVault(connection);
+    if (!fresh) return;
+    const sig = await send("yes-" + m.key, [
+      buyCoverIx(wallet.publicKey, fresh.config.coverCount, {
+        strike: BigInt(Math.round(m.strike * USDC)),
+        direction: m.direction,
+        coverage: BigInt(Math.round(coverage * USDC)),
+        durationSecs: m.durationSecs,
+        maxPremium: BigInt(Math.ceil(Math.max(premium, stake) * 1.05 * USDC)) + 10_000n,
+      }),
+    ]);
+    if (sig) toast({ title: t.tBetYes, body: t.tBetYesBody(usd(premium), usd(coverage)), kind: "g", sig });
+  }
+
+  async function betNo(stake: number) {
+    if (!wallet.publicKey) return;
+    const sig = await send("deposit", [depositIx(wallet.publicKey, BigInt(Math.round(stake * USDC)))]);
+    if (sig) toast({ title: t.tBetNo, body: t.tBetNoBody(usd(stake)), kind: "g", sig });
+  }
+
   async function deposit() {
     if (!wallet.publicKey) return;
     const amt = Number(depositAmt);
@@ -280,7 +303,7 @@ export function App() {
           Parachute
         </div>
         <nav className="tabs">
-          {(["protect", "covers", "earn"] as Tab[]).map((k) => (
+          {(["protect", "markets", "covers", "earn"] as Tab[]).map((k) => (
             <button key={k} className={tab === k ? "on" : ""} onClick={() => setTab(k)}>
               {t.tabs[k]}
             </button>
@@ -385,6 +408,22 @@ export function App() {
               <div className="err">{formError}</div>
             </div>
           </div>
+        )}
+
+        {tab === "markets" && (
+          <Markets
+            t={t}
+            spot={spot}
+            sigma={sigma}
+            util={util}
+            capacity={capacity}
+            usdcBalance={fromMicro(usdcBal)}
+            connected={!!wallet.publicKey}
+            disabledReason={vaultMissing ? t.eNotDeployed : oracleStale ? t.eOracle : ""}
+            busy={busy}
+            onBetYes={betYes}
+            onBetNo={betNo}
+          />
         )}
 
         {tab === "covers" && (

@@ -111,3 +111,10 @@ td { padding: 9px 8px; border-bottom: 1px solid var(--line); }
 
 .wallet-adapter-button { height: 34px !important; font-size: 13px !important; padding: 0 12px !important; border-radius: 8px !important; background: var(--accent-soft) !important; color: var(--accent) !important; }
 .tier { margin-top: 10px; padding-top: 8px; border-top: 1px dashed var(--line); }
+.mk-controls { display: flex; gap: 16px; align-items: flex-end; flex-wrap: wrap; justify-content: space-between; }
+.mk-stake { display: flex; flex-direction: column; gap: 4px; font-size: 12px; min-width: 200px; }
+.mk-actions { display: flex; gap: 6px; justify-content: flex-end; }
+.mk-actions button { border: 0; border-radius: 8px; padding: 6px 12px; font-weight: 700; white-space: nowrap; }
+.mk-yes { background: var(--short-soft); color: var(--short); }
+.mk-no { background: var(--long-soft); color: var(--long); }
+.mk-actions button:disabled { opacity: .4; }
