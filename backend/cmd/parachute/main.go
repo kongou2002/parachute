@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/subtle"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
@@ -22,6 +23,7 @@ import (
 	"parachute/backend/internal/keeper"
 	"parachute/backend/internal/program"
 	"parachute/backend/internal/pyth"
+	"parachute/backend/internal/venues"
 )
 
 func env(key, def string) string {
@@ -118,6 +120,15 @@ func main() {
 			return
 		}
 		writeJSON(w, covers)
+	})
+	venueClient := venues.New()
+	mux.HandleFunc("GET /api/positions", func(w http.ResponseWriter, r *http.Request) {
+		wallet := r.URL.Query().Get("wallet")
+		if _, err := solana.PublicKeyFromBase58(wallet); err != nil {
+			httpError(w, fmt.Errorf("wallet must be a base58 address"), http.StatusBadRequest)
+			return
+		}
+		writeJSON(w, venueClient.Positions(r.Context(), wallet))
 	})
 	mux.HandleFunc("POST /api/demo/shock", func(w http.ResponseWriter, r *http.Request) {
 		if !demo {

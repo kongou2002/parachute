@@ -10,6 +10,19 @@ export type PriceStatus = {
   lastError?: string;
 };
 
+export type VenuePosition = {
+  venue: "jupiter" | "phoenix";
+  market: string;
+  id: string;
+  side: "long" | "short";
+  sizeUsd: number;
+  collateralUsd: number;
+  leverage: number;
+  entry: number;
+  mark?: number;
+  liquidation: number;
+};
+
 export type CoverRow = {
   address: string;
   id: number;
@@ -33,6 +46,7 @@ async function get<T>(path: string): Promise<T> {
 export const api = {
   price: () => get<PriceStatus>("/api/price"),
   covers: (owner?: string) => get<CoverRow[]>("/api/covers" + (owner ? `?owner=${owner}` : "")),
+  positions: (wallet: string) => get<{ wallet: string; positions: VenuePosition[]; errors?: Record<string, string> }>(`/api/positions?wallet=${wallet}`),
   health: () => get<{ ok: boolean; demoMode: boolean; demoNeedsToken?: boolean }>("/api/health"),
   shock: async (pct: number, seconds = 90) => {
     // Only set NEXT_PUBLIC_DEMO_TOKEN in a local .env: anything NEXT_PUBLIC_ ships to the browser.

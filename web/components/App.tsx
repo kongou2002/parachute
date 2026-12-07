@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useConnection, useWallet } from "@solana/wallet-adapter-react";
 import { WalletMultiButton, useWalletModal } from "@solana/wallet-adapter-react-ui";
 import { Transaction, type TransactionInstruction } from "@solana/web3.js";
-import { api, type CoverRow, type PriceStatus } from "@/lib/api";
+import { api, type CoverRow, type PriceStatus, type VenuePosition } from "@/lib/api";
 import {
   ADDR,
   DIRECTION_ABOVE,
@@ -29,6 +29,7 @@ import { liquidationPrice, touchProbability, yesPrice } from "@/lib/pricing";
 import { T, type Lang } from "@/lib/i18n";
 import { Markets, type Market } from "./Markets";
 import { Monogram } from "./Monogram";
+import { ImportPosition } from "./ImportPosition";
 
 type Tab = "protect" | "markets" | "covers" | "earn";
 const TABS: Tab[] = ["protect", "markets", "covers", "earn"];
@@ -302,6 +303,14 @@ export function App() {
     }
   }
 
+  function pickPosition(p: VenuePosition) {
+    setSide(p.side);
+    setEntryInput(p.entry > 0 ? p.entry.toFixed(2) : "");
+    if (p.collateralUsd > 0) setMargin(String(Math.round(p.collateralUsd * 100) / 100));
+    if (p.leverage > 0) setLev(Math.min(50, Math.max(2, Math.round(p.leverage))));
+    setLiqInput(p.liquidation > 0 ? p.liquidation.toFixed(2) : "");
+  }
+
   function go(k: Tab) {
     if (k === tab) return;
     setTab(k);
@@ -397,6 +406,7 @@ export function App() {
             </div>
 
             <div className="card form">
+              <ImportPosition t={t} connected={wallet.publicKey?.toBase58()} onPick={pickPosition} />
               <div className="seg">
                 <button className={"l" + (side === "long" ? " on" : "")} onClick={() => { setSide("long"); setLiqInput(""); }}>Long</button>
                 <button className={"s" + (side === "short" ? " on" : "")} onClick={() => { setSide("short"); setLiqInput(""); }}>Short</button>
