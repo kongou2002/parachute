@@ -67,29 +67,30 @@ export function Markets({ t, spot, sigma, util, capacity, usdcBalance, connected
 
   return (
     <div className="card">
-      <h2>{t.mkTitle}</h2>
-      <div className="muted" style={{ marginBottom: 12 }}>{t.mkDesc}</div>
-
-      <div className="mk-controls">
-        <div className="chips" style={{ marginTop: 0, maxWidth: 260 }}>
-          {DURATIONS.map((d) => (
-            <button key={d.secs} className={duration === d.secs ? "on" : ""} onClick={() => setDuration(d.secs)}>
-              {d.label}
-            </button>
-          ))}
+      <div className="mk-head">
+        <div>
+          <h2>{t.mkTitle}</h2>
+          <div className="lead">{t.mkDesc}</div>
         </div>
-        <label className="mk-stake">
-          <span className="muted">{t.mkStake}</span>
-          <div className="inp" style={{ marginTop: 0 }}>
-            <input type="number" min="1" value={stakeInput} onChange={(e) => setStakeInput(e.target.value)} />
-            <span className="muted">USDC</span>
+        <div className="mk-controls">
+          <div className="chips">
+            {DURATIONS.map((d) => (
+              <button key={d.secs} className={duration === d.secs ? "on" : ""} onClick={() => setDuration(d.secs)}>
+                {d.label}
+              </button>
+            ))}
           </div>
-        </label>
+          <div className="inp mk-stake">
+            <span className="unit">{t.mkStake}</span>
+            <input type="number" min="1" value={stakeInput} onChange={(e) => setStakeInput(e.target.value)} />
+            <span className="unit">USDC</span>
+          </div>
+        </div>
       </div>
-      <div className="err">{stakeError}</div>
+      {connected && stakeError && <div className="err">{stakeError}</div>}
 
       <div className="tw">
-        <table>
+        <table className="mk">
           <thead>
             <tr>
               <th>{t.mkQuestion}</th>
@@ -108,14 +109,23 @@ export function Markets({ t, spot, sigma, util, capacity, usdcBalance, connected
               const coverage = Math.floor((stake / q) * 100) / 100;
               const premium = coverage * q;
               const tooBig = coverage > capacity;
-              const label = m.direction === 0 ? t.mkFalls(m.movePct, usd(m.strike), dLabel) : t.mkRises(m.movePct, usd(m.strike), dLabel);
+              const down = m.direction === 0;
               return (
                 <tr key={m.key}>
                   <td>
-                    <span className={m.direction === 0 ? "short" : "long"}>{m.direction === 0 ? "↓" : "↑"}</span> {label}
+                    <div className="q">
+                      <span className={"dir " + (down ? "short" : "long")}>{down ? "↓" : "↑"}</span>
+                      <b className="num">{usd(m.strike)}</b>
+                      <span className="muted num">{down ? "−" : "+"}{m.movePct}% · {dLabel}</span>
+                    </div>
                   </td>
-                  <td className="num">{(prob * 100).toFixed(1)}%</td>
-                  <td className="num short">${q.toFixed(3)}</td>
+                  <td>
+                    <div className="prob">
+                      <span className="num">{(prob * 100).toFixed(1)}%</span>
+                      <span className="meter sm"><i style={{ width: `${Math.min(100, prob * 100)}%` }} /></span>
+                    </div>
+                  </td>
+                  <td className="num acc">${q.toFixed(3)}</td>
                   <td className="num long">${(1 - q).toFixed(3)}</td>
                   <td className="num">{stake >= 1 ? usd(coverage) : "—"}</td>
                   <td>
@@ -123,13 +133,13 @@ export function Markets({ t, spot, sigma, util, capacity, usdcBalance, connected
                       <button
                         className="mk-yes"
                         disabled={!!stakeError || tooBig || !!busy}
-                        title={tooBig ? t.eCapacity(usd(Math.max(0, capacity), 0)) : ""}
+                        data-tip={tooBig ? t.eCapacity(usd(Math.max(0, capacity), 0)) : undefined}
                         onClick={() => onBetYes(m, stake, coverage, premium)}
                       >
-                        {busy === "yes-" + m.key ? t.sending : t.mkBetYes}
+                        {busy === "yes-" + m.key ? "…" : t.mkBetYes}
                       </button>
                       <button className="mk-no" disabled={!!stakeError || !!busy} onClick={() => onBetNo(stake)}>
-                        {busy === "deposit" ? t.sending : t.mkBetNo}
+                        {busy === "deposit" ? "…" : t.mkBetNo}
                       </button>
                     </div>
                   </td>
@@ -139,7 +149,10 @@ export function Markets({ t, spot, sigma, util, capacity, usdcBalance, connected
           </tbody>
         </table>
       </div>
-      <div className="hint" style={{ marginTop: 10 }}>{t.mkNote}</div>
+      <details className="more">
+        <summary>{t.mkHow}</summary>
+        <div className="hint">{t.mkNote}</div>
+      </details>
     </div>
   );
 }

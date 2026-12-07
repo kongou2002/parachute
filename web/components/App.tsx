@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useConnection, useWallet } from "@solana/wallet-adapter-react";
-import { WalletMultiButton } from "@solana/wallet-adapter-react-ui";
+import { WalletMultiButton, useWalletModal } from "@solana/wallet-adapter-react-ui";
 import { Transaction, type TransactionInstruction } from "@solana/web3.js";
 import { api, type CoverRow, type PriceStatus } from "@/lib/api";
 import {
@@ -28,8 +28,10 @@ import {
 import { liquidationPrice, touchProbability, yesPrice } from "@/lib/pricing";
 import { T, type Lang } from "@/lib/i18n";
 import { Markets, type Market } from "./Markets";
+import { Monogram } from "./Monogram";
 
 type Tab = "protect" | "markets" | "covers" | "earn";
+const TABS: Tab[] = ["protect", "markets", "covers", "earn"];
 type Toast = { id: number; title: string; body: string; kind?: "g" | "b"; sig?: string };
 
 const DURATIONS = [
@@ -48,6 +50,7 @@ const explorer = (sig: string) => `https://explorer.solana.com/tx/${sig}?cluster
 export function App() {
   const { connection } = useConnection();
   const wallet = useWallet();
+  const { setVisible: openWallet } = useWalletModal();
   const [lang, setLang] = useState<Lang>("en");
   const t = T[lang];
   const [tab, setTab] = useState<Tab>("protect");
@@ -92,6 +95,8 @@ export function App() {
         const saved = localStorage.getItem("parachute-lang");
         if (saved === "en" || saved === "vi") setLang(saved);
       } catch {}
+      const h = window.location.hash.slice(1);
+      if (TABS.includes(h as Tab)) setTab(h as Tab);
       tick();
     }, 0);
     const i = setInterval(tick, 1000);
@@ -281,6 +286,11 @@ export function App() {
     }
   }
 
+  function go(k: Tab) {
+    setTab(k);
+    history.replaceState(null, "", k === "protect" ? window.location.pathname : "#" + k);
+  }
+
   function switchLang() {
     const next = lang === "en" ? "vi" : "en";
     setLang(next);
@@ -291,57 +301,75 @@ export function App() {
 
   const shareValue = vault && vault.shareSupply > 0n ? (Number(shareBal) * Number(vault.nav)) / Number(vault.shareSupply) / USDC : 0;
   const activeCovers = covers.filter((c) => c.status === 0);
+  const capTotal = vault ? (nav * vault.config.maxUtilBps) / 10_000 : 0;
+  const durLabel = DURATIONS.find((d) => d.secs === duration)?.label ?? "";
+  const ctaAction = !wallet.publicKey ? () => openWallet(true) : buy;
+  const ctaLabel = !wallet.publicKey ? t.connect : busy === "buy" ? t.sending : t.buy(usd(premium));
+  const ctaDisabled = wallet.publicKey ? !!formError || !!busy : false;
+  const banner = vaultMissing
+    ? { kind: "bad", text: t.bannerNotDeployed }
+    : apiDown
+      ? { kind: "warn", text: t.bannerApi }
+      : oracleStale
+        ? { kind: "warn", text: t.bannerOracle }
+        : priceStatus?.shockActive
+          ? { kind: "warn", text: t.bannerShock(priceStatus.shock.pct) }
+          : null;
 
   return (
     <>
       <header className="nav">
         <div className="logo">
-          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden>
-            <path d="M3 11a9 9 0 0118 0H3z" fill="var(--accent)" />
-            <path d="M3 11l9 10 9-10M9 11l3 10 3-10" stroke="var(--accent)" strokeWidth="1.4" />
-          </svg>
+          <Monogram size={26} />
           Parachute
         </div>
         <nav className="tabs">
-          {(["protect", "markets", "covers", "earn"] as Tab[]).map((k) => (
-            <button key={k} className={tab === k ? "on" : ""} onClick={() => setTab(k)}>
+          {TABS.map((k) => (
+            <button key={k} className={tab === k ? "on" : ""} onClick={() => go(k)}>
               {t.tabs[k]}
+              {k === "covers" && activeCovers.length > 0 && <span className="badge num">{activeCovers.length}</span>}
             </button>
           ))}
         </nav>
         <div className="right">
-          <span className="pill">{CLUSTER}</span>
+          <span className="pill" data-tip={RPC_URL.replace(/\?.*/, "")}>{CLUSTER}</span>
           {wallet.publicKey && (
-            <button className="ghost num" onClick={faucet} disabled={!!busy}>
-              {busy === "faucet" ? "…" : t.faucet} · {usd(fromMicro(usdcBal), 0)}
+            <button className="ghost bal" onClick={faucet} disabled={!!busy} data-tip={t.faucetTip}>
+              <span className="num">{usd(fromMicro(usdcBal), 0)}</span>
+              <span className="plus">{busy === "faucet" ? "…" : "+"}</span>
             </button>
           )}
-          <button className="ghost" onClick={switchLang}>{lang === "vi" ? "EN" : "VI"}</button>
+          <button className="ghost sq" onClick={switchLang} aria-label="Language">{lang === "vi" ? "EN" : "VI"}</button>
           <WalletMultiButton />
         </div>
       </header>
-      {vaultMissing && <div className="banner bad">{t.bannerNotDeployed}</div>}
-      {!vaultMissing && apiDown && <div className="banner warn">{t.bannerApi}</div>}
-      {!vaultMissing && !apiDown && oracleStale && <div className="banner warn">{t.bannerOracle}</div>}
-      {priceStatus?.shockActive && <div className="banner warn">{t.bannerShock(priceStatus.shock.pct)}</div>}
+      {banner && <div className={"banner " + banner.kind}><span className="dot" />{banner.text}</div>}
 
-      <main>
+      <main key={tab} className="fade">
         {tab === "protect" && (
           <div className="grid">
             <div className="stack">
               <div className="card">
                 <div className="mhead">
-                  <div className="sym">SOL / USD</div>
-                  <div className="px num">{spot ? usd(spot) : "—"}</div>
-                  <div className="stat"><span className="muted">{t.source}</span><b>Pyth → {t.onchain}</b></div>
-                  <div className="stat"><span className="muted">{t.updated}</span><b className="num">{vault && now ? `${Math.max(0, priceAge)}s` : "—"}</b></div>
-                  <div className="stat"><span className="muted">{t.vaultUsed}</span><b className="num">{(util * 100).toFixed(1)}%</b></div>
+                  <div>
+                    <div className="sym">SOL<span className="muted">/USD</span></div>
+                    <div className="px num">{spot ? usd(spot) : "—"}</div>
+                  </div>
+                  <div className="mmeta">
+                    <span className={"live" + (oracleStale ? " stale" : "")} data-tip="Pyth → on-chain">
+                      Pyth · <span className="num">{vault && now ? t.ago(Math.max(0, priceAge)) : "—"}</span>
+                    </span>
+                    <span className="util" data-tip={t.capLeft(usd(Math.max(0, capacity), 0))}>
+                      {t.vaultUsed} <b className="num">{(util * 100).toFixed(0)}%</b>
+                      <span className="meter sm"><i style={{ width: `${Math.min(100, util * 100)}%` }} /></span>
+                    </span>
+                  </div>
                 </div>
-                <PriceChart history={priceStatus?.history ?? []} covers={activeCovers} liqPreview={strikeOk ? liq : 0} label={t.liqPx} coverLabel={t.coverLine} />
+                <PriceChart history={priceStatus?.history ?? []} covers={activeCovers} liqPreview={strikeOk ? liq : 0} label={t.liqPx} coverLabel={t.coverLine} waiting={t.waiting} />
                 <div className="demo">
-                  <span className="muted">{t.demoLbl}</span>
-                  <button onClick={() => shock(-11)}>{t.demoDown}</button>
-                  <button onClick={() => shock(11)}>{t.demoUp}</button>
+                  <span className="demo-lbl" data-tip={t.demoTip}>{t.demoLbl} ⓘ</span>
+                  <button onClick={() => shock(-11)}>↓ 11%</button>
+                  <button onClick={() => shock(11)}>↑ 11%</button>
                   <button onClick={() => shock(0)}>{t.demoReset}</button>
                 </div>
               </div>
@@ -351,61 +379,74 @@ export function App() {
               </div>
             </div>
 
-            <div className="card">
-              <h2>{t.yourPosition}</h2>
+            <div className="card form">
               <div className="seg">
                 <button className={"l" + (side === "long" ? " on" : "")} onClick={() => { setSide("long"); setLiqInput(""); }}>Long</button>
                 <button className={"s" + (side === "short" ? " on" : "")} onClick={() => { setSide("short"); setLiqInput(""); }}>Short</button>
               </div>
-              <label className="f">{t.entry}
-                <div className="inp">
-                  <input type="number" value={entryInput === "" ? (spot ? spot.toFixed(2) : "") : entryInput} onChange={(e) => { setEntryInput(e.target.value); setLiqInput(""); }} />
-                  {entryInput !== "" && <button onClick={() => setEntryInput("")}>{t.useMarket}</button>}
-                </div>
+              <div className="pair">
+                <label className="f">{t.entry}
+                  <div className="inp">
+                    <input type="number" value={entryInput === "" ? (spot ? spot.toFixed(2) : "") : entryInput} onChange={(e) => { setEntryInput(e.target.value); setLiqInput(""); }} />
+                    {entryInput !== "" && <button onClick={() => setEntryInput("")}>{t.useMarket}</button>}
+                  </div>
+                </label>
+                <label className="f">{t.margin}
+                  <div className="inp"><input type="number" min="1" value={margin} onChange={(e) => setMargin(e.target.value)} /><span className="unit">USDC</span></div>
+                </label>
+              </div>
+              <label className="f">
+                <span className="lrow">{t.leverage}<b className="num">{lev}x</b></span>
+                <input type="range" min="2" max="50" value={lev} style={{ "--p": `${((lev - 2) / 48) * 100}%` } as React.CSSProperties} onChange={(e) => { setLev(+e.target.value); setLiqInput(""); }} />
               </label>
-              <label className="f">{t.margin}
-                <div className="inp"><input type="number" min="1" value={margin} onChange={(e) => setMargin(e.target.value)} /><span className="muted">USDC</span></div>
-              </label>
-              <label className="f">{t.leverage} <b className="num" style={{ color: "var(--text)" }}>{lev}x</b>
-                <input type="range" min="2" max="50" value={lev} onChange={(e) => { setLev(+e.target.value); setLiqInput(""); }} />
-              </label>
-              <label className="f">{t.liqPx}
+              <label className="f">
+                <span className="lrow"><span data-tip={t.liqHint}>{t.liqPx} ⓘ</span>{liqInput !== "" && <button className="link" onClick={() => setLiqInput("")}>{t.recompute}</button>}</span>
                 <div className="inp">
                   <input type="number" value={liqInput === "" ? (computedLiq ? computedLiq.toFixed(2) : "") : liqInput} onChange={(e) => setLiqInput(e.target.value)} />
-                  {liqInput !== "" && <button onClick={() => setLiqInput("")}>{t.recompute}</button>}
+                  {spot > 0 && liq > 0 && <span className="unit num">{(((liq - spot) / spot) * 100).toFixed(1)}%</span>}
                 </div>
               </label>
-              <div className="hint">{t.liqHint}</div>
 
               <div className="cover">
-                <div className="top"><span>{t.coverTitle}</span><span className="acc num">{(prob * 100).toFixed(1)}% {t.chance}</span></div>
-                <div className="muted" style={{ fontSize: 12.5, marginTop: 4 }}>
-                  {(side === "long" ? t.coverDescL : t.coverDescS)(usd(liq))}
+                <div className="top">
+                  <span>{t.coverTitle}</span>
+                  <span className="chance num" data-tip={t.chance}>{(prob * 100).toFixed(1)}%</span>
                 </div>
-                <label className="f">{t.covAmt} <b className="num" style={{ color: "var(--text)" }}>{covPct}% · {usd(coverage, 0)}</b>
-                  <input type="range" min="10" max="100" step="10" value={covPct} onChange={(e) => setCovPct(+e.target.value)} />
-                </label>
-                <label className="f">{t.duration}</label>
-                <div className="chips">
-                  {DURATIONS.map((d) => (
-                    <button key={d.secs} className={duration === d.secs ? "on" : ""} onClick={() => setDuration(d.secs)}>{d.label}</button>
-                  ))}
+                <div className="cond">{t.coverIf(side === "long" ? "≤" : "≥", usd(liq), durLabel)}</div>
+                <div className="payoff">
+                  <div><span>{t.youPay}</span><b className="num">{usd(premium)}</b></div>
+                  <i aria-hidden>→</i>
+                  <div className="get"><span>{t.youGet}</span><b className="num">{usd(coverage, 0)}</b></div>
                 </div>
-                <div style={{ marginTop: 10 }}>
+                <div className="opts">
+                  <span className="olbl">{t.covAmt}</span>
+                  <div className="chips">
+                    {[25, 50, 75, 100].map((p) => (
+                      <button key={p} className={covPct === p ? "on" : ""} onClick={() => setCovPct(p)}>{p}%</button>
+                    ))}
+                  </div>
+                  <span className="olbl">{t.duration}</span>
+                  <div className="chips">
+                    {DURATIONS.map((d) => (
+                      <button key={d.secs} className={duration === d.secs ? "on" : ""} onClick={() => setDuration(d.secs)}>{d.label}</button>
+                    ))}
+                  </div>
+                </div>
+                <details className="more">
+                  <summary>{t.details}</summary>
                   <div className="kv"><span>{t.yesPx}</span><b className="num">${q.toFixed(3)}</b></div>
-                  <div className="kv"><span>{t.premium}</span><b className="num acc">{usd(premium)}</b></div>
-                  <div className="kv"><span>{t.payout}</span><b className="num long">{usd(coverage, 0)}</b></div>
-                </div>
-                <div className="tier">
                   <div className="kv"><span>{t.yourVolume}</span><b className="num">{usd(volume, 0)}</b></div>
                   <div className="kv"><span>{t.feeSplit}</span><b className="num">{feeBps / 100}% · LP {100 - feeBps / 100}%</b></div>
                   <div className="hint">{nextTier ? t.nextTier(usd(nextTier.at - volume, 0), nextTier.bps / 100) : t.topTier}</div>
-                </div>
+                </details>
               </div>
-              <button className="cta" onClick={buy} disabled={!!formError || !!busy}>
-                {busy === "buy" ? t.sending : t.buy(usd(premium))}
-              </button>
-              <div className="err">{formError}</div>
+              <button className="cta" onClick={ctaAction} disabled={ctaDisabled}>{ctaLabel}</button>
+              {wallet.publicKey && formError && (
+                <div className="err">
+                  {formError}
+                  {formError === t.eBalance && <button className="link" onClick={faucet}>{t.faucet} +1,000</button>}
+                </div>
+              )}
             </div>
           </div>
         )}
@@ -429,40 +470,45 @@ export function App() {
         {tab === "covers" && (
           <div className="card">
             <h2>{t.allMine}</h2>
-            <CoverTable covers={covers} now={now} t={t} empty={wallet.publicKey ? t.noCovers : t.eConnect} />
+            <CoverTable covers={covers} now={now} t={t} empty={wallet.publicKey ? t.noCovers : t.eConnect} action={wallet.publicKey ? { label: t.goProtect, onClick: () => go("protect") } : { label: t.connect, onClick: () => openWallet(true) }} />
           </div>
         )}
 
         {tab === "earn" && (
           <>
             <div className="stats">
-              <div className="card"><h2>{t.tvl}</h2><div className="big num">{usd(nav, 0)}</div></div>
-              <div className="card">
-                <h2>{t.locked}</h2>
+              <div className="card stat-card"><span className="lbl">{t.tvl}</span><div className="big num">{usd(nav, 0)}</div></div>
+              <div className="card stat-card">
+                <span className="lbl">{t.locked}</span>
                 <div className="big num">{usd(locked, 0)}</div>
-                <div className="meter"><i style={{ width: `${vault ? Math.min(100, (locked / Math.max(1, (nav * vault.config.maxUtilBps) / 10_000)) * 100) : 0}%` }} /></div>
-                <div className="muted" style={{ fontSize: 12, marginTop: 4 }}>{t.capLeft(usd(Math.max(0, capacity), 0))}</div>
+                <div className="meter"><i style={{ width: `${capTotal > 0 ? Math.min(100, (locked / capTotal) * 100) : 0}%` }} /></div>
+                <span className="sub num">{t.capLeft(usd(Math.max(0, capacity), 0))}</span>
               </div>
-              <div className="card"><h2>{t.fees}</h2><div className="big num">{usd(vault ? fromMicro(vault.config.platformFees) : 0)}</div></div>
-              <div className="card"><h2>{t.yourDep}</h2><div className="big num">{usd(shareValue)}</div></div>
+              <div className="card stat-card"><span className="lbl">{t.fees}</span><div className="big num">{usd(vault ? fromMicro(vault.config.platformFees) : 0)}</div></div>
+              <div className="card stat-card hl"><span className="lbl">{t.yourDep}</span><div className="big num">{usd(shareValue)}</div></div>
             </div>
             <div className="two">
               <div className="card">
                 <h2>{t.depTitle}</h2>
                 <div className="muted">{t.depDesc}</div>
-                <div className="inp" style={{ marginTop: 10 }}>
+                <div className="inp" style={{ marginTop: 14 }}>
                   <input type="number" min="1" value={depositAmt} onChange={(e) => setDepositAmt(e.target.value)} />
-                  <span className="muted">USDC</span>
+                  <button onClick={() => setDepositAmt(String(Math.floor(fromMicro(usdcBal))))} disabled={!wallet.publicKey}>MAX</button>
+                  <span className="unit">USDC</span>
                 </div>
                 <div className="row">
-                  <button className="btn2" onClick={deposit} disabled={!wallet.publicKey || !!busy}>{busy === "deposit" ? t.sending : t.deposit}</button>
-                  <button className="btn3" onClick={withdraw} disabled={!wallet.publicKey || shareBal === 0n || !!busy}>{busy === "withdraw" ? t.sending : t.withdraw}</button>
+                  {wallet.publicKey ? (
+                    <>
+                      <button className="btn2" onClick={deposit} disabled={!!busy}>{busy === "deposit" ? t.sending : t.deposit}</button>
+                      <button className="btn3" onClick={withdraw} disabled={shareBal === 0n || !!busy}>{busy === "withdraw" ? t.sending : t.withdraw}</button>
+                    </>
+                  ) : (
+                    <button className="btn2" onClick={() => openWallet(true)}>{t.connect}</button>
+                  )}
                 </div>
               </div>
               <div className="card">
                 <h2>{t.riskTitle}</h2>
-                <div className="kv"><span>{t.rWin}</span><b className="long">{t.rWinV}</b></div>
-                <div className="kv"><span>{t.rLose}</span><b className="short">{t.rLoseV}</b></div>
                 <div className="kv"><span>{t.rCap}</span><b className="num">{vault ? vault.config.maxUtilBps / 100 : 30}%</b></div>
                 <div className="kv"><span>{t.rSigma}</span><b className="num">{(sigma * 100).toFixed(1)}%</b></div>
                 <div className="kv"><span>{t.rFee}</span><b className="num">{maxFeeBps / 200}–{maxFeeBps / 100}%</b></div>
@@ -473,12 +519,17 @@ export function App() {
         )}
       </main>
 
+      <footer className="foot">
+        <Monogram size={14} color="var(--muted)" />
+        <span>Parachute · {CLUSTER}</span>
+      </footer>
+
       <div className="toasts">
         {toasts.map((x) => (
           <div key={x.id} className={"toast " + (x.kind ?? "")}>
             <b>{x.title}</b>
             <span className="muted">{x.body}</span>
-            {x.sig && (<><br /><a href={explorer(x.sig)} target="_blank" rel="noreferrer">{t.viewTx}</a></>)}
+            {x.sig && <a href={explorer(x.sig)} target="_blank" rel="noreferrer">{t.viewTx}</a>}
           </div>
         ))}
       </div>
@@ -486,8 +537,22 @@ export function App() {
   );
 }
 
-function CoverTable({ covers, now, t, empty }: { covers: CoverRow[]; now: number; t: (typeof T)["vi"]; empty: string }) {
-  if (!covers.length) return <div className="empty">{empty}</div>;
+function CoverTable({ covers, now, t, empty, action }: {
+  covers: CoverRow[];
+  now: number;
+  t: (typeof T)["vi"];
+  empty: string;
+  action?: { label: string; onClick: () => void };
+}) {
+  if (!covers.length) {
+    return (
+      <div className="empty">
+        <Monogram size={28} color="var(--line)" />
+        <span>{empty}</span>
+        {action && <button className="btn3 sm" onClick={action.onClick}>{action.label}</button>}
+      </div>
+    );
+  }
   const left = (s: number) => {
     if (!now) return "—";
     const d = Math.max(0, s - now);
@@ -504,7 +569,7 @@ function CoverTable({ covers, now, t, empty }: { covers: CoverRow[]; now: number
           {covers.map((c) => (
             <tr key={c.id}>
               <td className="muted num">{c.id}</td>
-              <td>{c.direction === 0 ? "↓" : "↑"} SOL {c.direction === 0 ? "≤" : "≥"} <span className="num">{usd(fromMicro(c.strike))}</span></td>
+              <td><span className={c.direction === 0 ? "short" : "long"}>{c.direction === 0 ? "↓" : "↑"}</span> SOL {c.direction === 0 ? "≤" : "≥"} <span className="num">{usd(fromMicro(c.strike))}</span></td>
               <td className="num">{usd(fromMicro(c.coverage), 0)}</td>
               <td className="num">{usd(fromMicro(c.premium))}</td>
               <td className="num muted">{usd(fromMicro(c.spotAtPurchase))}</td>
@@ -522,17 +587,18 @@ function CoverTable({ covers, now, t, empty }: { covers: CoverRow[]; now: number
   );
 }
 
-function PriceChart({ history, covers, liqPreview, label, coverLabel }: {
+function PriceChart({ history, covers, liqPreview, label, coverLabel, waiting }: {
   history: { t: number; price: number }[];
   covers: CoverRow[];
   liqPreview: number;
   label: string;
   coverLabel: string;
+  waiting: string;
 }) {
   const W = 800, H = 280;
   const pts = useMemo(() => history.map((p) => p.price / USDC), [history]);
   if (pts.length < 2) {
-    return <svg className="chart" viewBox={`0 0 ${W} ${H}`}><text x={W / 2} y={H / 2} fill="var(--muted)" textAnchor="middle">Waiting for oracle…</text></svg>;
+    return <svg className="chart" viewBox={`0 0 ${W} ${H}`}><text x={W / 2} y={H / 2} fill="var(--muted)" textAnchor="middle" fontSize="14">{waiting}</text></svg>;
   }
   const strikes = covers.map((c) => c.strike / USDC);
   const lines = [...strikes, ...(liqPreview ? [liqPreview] : [])];
@@ -547,8 +613,8 @@ function PriceChart({ history, covers, liqPreview, label, coverLabel }: {
     <svg className="chart" viewBox={`0 0 ${W} ${H}`}>
       <defs>
         <linearGradient id="gr" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0" stopColor="var(--accent)" stopOpacity=".28" />
-          <stop offset="1" stopColor="var(--accent)" stopOpacity="0" />
+          <stop offset="0" stopColor="var(--brand)" stopOpacity=".22" />
+          <stop offset="1" stopColor="var(--brand)" stopOpacity="0" />
         </linearGradient>
       </defs>
       {[0, 1, 2, 3, 4].map((k) => {
@@ -556,25 +622,26 @@ function PriceChart({ history, covers, liqPreview, label, coverLabel }: {
         return (
           <g key={k}>
             <line x1="0" x2={W} y1={y(v)} y2={y(v)} stroke="var(--line)" />
-            <text x={W - 4} y={y(v) - 4} textAnchor="end" fontSize="11" fill="var(--muted)">{v.toFixed(2)}</text>
+            <text x={W - 4} y={y(v) - 4} textAnchor="end" fontSize="11" fill="var(--muted)" fontFamily="var(--font-mono)">{v.toFixed(2)}</text>
           </g>
         );
       })}
       <polygon points={`0,${H} ${path} ${x(pts.length - 1)},${H}`} fill="url(#gr)" />
-      <polyline points={path} fill="none" stroke="var(--accent)" strokeWidth="2" strokeLinejoin="round" />
+      <polyline points={path} fill="none" stroke="var(--text)" strokeWidth="1.8" strokeLinejoin="round" />
       {strikes.map((s, i) => (
         <g key={i}>
-          <line x1="0" x2={W - 70} y1={y(s)} y2={y(s)} stroke="var(--short)" strokeDasharray="6 4" strokeWidth="1.4" />
-          <text x="6" y={y(s) - 5} fontSize="11" fill="var(--short)">{coverLabel} {s.toFixed(2)}</text>
+          <line x1="0" x2={W - 70} y1={y(s)} y2={y(s)} stroke="var(--brand-hi)" strokeDasharray="6 4" strokeWidth="1.4" />
+          <text x="6" y={y(s) - 5} fontSize="11" fill="var(--brand-hi)" fontFamily="var(--font-mono)">{coverLabel} {s.toFixed(2)}</text>
         </g>
       ))}
       {liqPreview > 0 && (
         <g>
           <line x1="0" x2={W - 70} y1={y(liqPreview)} y2={y(liqPreview)} stroke="var(--warn)" strokeDasharray="2 4" strokeWidth="1.2" />
-          <text x="6" y={y(liqPreview) + 14} fontSize="11" fill="var(--warn)">{label} {liqPreview.toFixed(2)}</text>
+          <text x="6" y={y(liqPreview) + 14} fontSize="11" fill="var(--warn)" fontFamily="var(--font-mono)">{label} {liqPreview.toFixed(2)}</text>
         </g>
       )}
-      <circle cx={x(pts.length - 1)} cy={y(last)} r="4" fill="var(--accent)" />
+      <circle cx={x(pts.length - 1)} cy={y(last)} r="9" fill="var(--brand)" opacity=".25" />
+      <circle cx={x(pts.length - 1)} cy={y(last)} r="4" fill="var(--brand-hi)" />
     </svg>
   );
 }
