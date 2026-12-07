@@ -10,8 +10,10 @@ package keeper
 import (
 	"context"
 	"encoding/binary"
+	"encoding/json"
 	"fmt"
 	"log/slog"
+	"os"
 	"sync"
 	"time"
 
@@ -39,6 +41,8 @@ type Keeper struct {
 	Signer   solana.PrivateKey
 	Interval time.Duration
 	Log      *slog.Logger
+	// HistoryFile, if set, keeps the price chart across restarts.
+	HistoryFile string
 
 	mu      sync.RWMutex
 	history []Point
@@ -66,11 +70,14 @@ func (k *Keeper) Run(ctx context.Context) {
 }
 
 func (k *Keeper) tick(ctx context.Context) error {
+	// SolUsd rejects stale or low-confidence prices; on error nothing is
+	// pushed, so the on-chain price goes stale and the program refuses new
+	// cover until Pyth is healthy again.
 	p, err := k.Pyth.SolUsd(ctx)
 	if err != nil {
 		return err
 	}
-	price := k.applyShock(p.Micro)
+	price, shocked := k.applyShock(p.Micro)
 	if err := k.send(ctx, program.UpdatePrice(k.Addr, k.Signer.PublicKey(), price)); err != nil {
 		return fmt.Errorf("update_price: %w", err)
 	}
@@ -92,7 +99,20 @@ func (k *Keeper) tick(ctx context.Context) error {
 			} else {
 				k.Log.Info("cover expired", "id", c.ID)
 			}
-		case c.Touched(price):
+		case !shocked && c.Touched(p.Micro):
+			// Normal path: the program reads Pyth's account itself.
+			ix, err := program.SettleCoverPyth(k.Addr, k.Signer.PublicKey(), c, k.Pyth.Account)
+			if err == nil {
+				err = k.send(ctx, ix)
+			}
+			if err != nil {
+				k.Log.Warn("settle_cover_pyth", "id", c.ID, "err", err)
+			} else {
+				k.Log.Info("cover paid (pyth)", "id", c.ID, "owner", c.Owner, "payout", c.Coverage)
+			}
+		case shocked && c.Touched(price):
+			// Demo shock: Pyth's real price has not moved, so settle against
+			// the keeper's shifted on-chain price instead.
 			ix, err := program.SettleCover(k.Addr, k.Signer.PublicKey(), c)
 			if err == nil {
 				err = k.send(ctx, ix)
@@ -100,7 +120,7 @@ func (k *Keeper) tick(ctx context.Context) error {
 			if err != nil {
 				k.Log.Warn("settle_cover", "id", c.ID, "err", err)
 			} else {
-				k.Log.Info("cover paid", "id", c.ID, "owner", c.Owner, "payout", c.Coverage)
+				k.Log.Info("cover paid (demo shock)", "id", c.ID, "owner", c.Owner, "payout", c.Coverage)
 			}
 		}
 	}
@@ -110,23 +130,64 @@ func (k *Keeper) tick(ctx context.Context) error {
 	return nil
 }
 
-func (k *Keeper) applyShock(price uint64) uint64 {
+// applyShock returns the price to push and whether a demo shock shifted it.
+func (k *Keeper) applyShock(price uint64) (uint64, bool) {
 	k.mu.RLock()
 	s := k.shock
 	k.mu.RUnlock()
 	if s.Pct == 0 || time.Now().After(s.Until) {
-		return price
+		return price, false
 	}
-	return uint64(float64(price) * (1 + s.Pct/100))
+	return uint64(float64(price) * (1 + s.Pct/100)), true
 }
+
+const maxHistory = 900 // ~1h at a 4s tick
 
 func (k *Keeper) record(p pyth.Price, onchain uint64) {
 	k.mu.Lock()
-	defer k.mu.Unlock()
 	k.last = p
 	k.history = append(k.history, Point{T: time.Now().Unix(), Price: onchain})
-	if len(k.history) > 600 {
-		k.history = k.history[len(k.history)-600:]
+	if len(k.history) > maxHistory {
+		k.history = k.history[len(k.history)-maxHistory:]
+	}
+	snapshot := append([]Point(nil), k.history...)
+	k.mu.Unlock()
+	k.saveHistory(snapshot)
+}
+
+// LoadHistory restores the price history saved by a previous run.
+func (k *Keeper) LoadHistory() {
+	if k.HistoryFile == "" {
+		return
+	}
+	b, err := os.ReadFile(k.HistoryFile)
+	if err != nil {
+		return
+	}
+	var h []Point
+	if json.Unmarshal(b, &h) != nil {
+		return
+	}
+	if len(h) > maxHistory {
+		h = h[len(h)-maxHistory:]
+	}
+	k.mu.Lock()
+	k.history = h
+	k.mu.Unlock()
+	k.Log.Info("restored price history", "points", len(h))
+}
+
+func (k *Keeper) saveHistory(h []Point) {
+	if k.HistoryFile == "" {
+		return
+	}
+	b, err := json.Marshal(h)
+	if err != nil {
+		return
+	}
+	tmp := k.HistoryFile + ".tmp"
+	if err := os.WriteFile(tmp, b, 0o644); err == nil {
+		_ = os.Rename(tmp, k.HistoryFile)
 	}
 }
 

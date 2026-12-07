@@ -459,3 +459,95 @@ fn platform_fee_falls_with_trader_volume() {
     let pm = env.cover(id).premium;
     assert_eq!(env.config().platform_fees - before, pm * 1_000 / 10_000);
 }
+
+// ------------------------------------------------------------ Pyth settlement
+
+const PYTH_ACCOUNT: Pubkey = anchor_lang::prelude::pubkey!("7UVimffxr9ow1uXYxsr4LHAcV58mLzhmwaeKvJ1pjLiE");
+
+fn pyth_data(price_micro: u64, conf_micro: u64, publish_time: i64, full: bool, feed: [u8; 32]) -> Vec<u8> {
+    let mut d = parachute::pyth::PRICE_UPDATE_V2_DISCRIMINATOR.to_vec();
+    d.extend_from_slice(&[0u8; 32]);
+    if full { d.push(1) } else { d.extend_from_slice(&[0, 5]) }
+    d.extend_from_slice(&feed);
+    d.extend_from_slice(&((price_micro * 100) as i64).to_le_bytes()); // expo -8
+    d.extend_from_slice(&(conf_micro * 100).to_le_bytes());
+    d.extend_from_slice(&(-8i32).to_le_bytes());
+    d.extend_from_slice(&publish_time.to_le_bytes());
+    d.extend_from_slice(&[0u8; 40]);
+    d
+}
+
+impl Env {
+    fn set_pyth(&mut self, owner: Pubkey, data: Vec<u8>) {
+        self.svm
+            .set_account(
+                PYTH_ACCOUNT,
+                solana_account::Account { lamports: 10_000_000, data, owner, executable: false, rent_epoch: 0 },
+            )
+            .unwrap();
+    }
+
+    fn settle_pyth(&mut self, id: u64, cranker: &Keypair) -> Result<(), String> {
+        let owner = self.cover(id).owner;
+        let ix = Instruction::new_with_bytes(
+            parachute::id(),
+            &parachute::instruction::SettleCoverPyth {}.data(),
+            parachute::accounts::SettleCoverPyth {
+                cranker: cranker.pubkey(),
+                config: self.config,
+                usdc_mint: self.usdc_mint,
+                vault: self.vault,
+                cover: cover_pda(id),
+                owner_usdc: self.ata(&owner, &self.usdc_mint),
+                price_update: PYTH_ACCOUNT,
+                token_program: anchor_spl::token::ID,
+            }
+            .to_account_metas(None),
+        );
+        self.send(&[ix], cranker)
+    }
+}
+
+#[test]
+fn settles_from_pyth_account_without_trusting_the_keeper() {
+    let mut env = Env::new();
+    env.push_price(200 * PRICE).unwrap();
+    let lp = env.user(10_000 * USDC);
+    env.deposit(&lp, 10_000 * USDC).unwrap();
+    let trader = env.user(500 * USDC);
+    let id = env.buy(&trader, 182 * PRICE, DIRECTION_BELOW, 1_000 * USDC, 86_400).unwrap();
+    let premium = env.cover(id).premium;
+    let cranker = env.user(0);
+    let receiver = parachute::pyth::RECEIVER_PROGRAM;
+    let feed = parachute::pyth::SOL_USD_FEED_ID;
+    let t = T0 + 600;
+    env.set_time(t);
+
+    // Pyth above the strike: not touched.
+    env.set_pyth(receiver, pyth_data(190 * PRICE, 50_000, t, true, feed));
+    assert_err(env.settle_pyth(id, &cranker), "StrikeNotTouched");
+
+    // A look-alike account not owned by the Pyth receiver is rejected.
+    env.set_pyth(system_program::ID, pyth_data(150 * PRICE, 50_000, t, true, feed));
+    assert_err(env.settle_pyth(id, &cranker), "InvalidPythAccount");
+    // Wrong feed, partial verification: rejected.
+    env.set_pyth(receiver, pyth_data(150 * PRICE, 50_000, t, true, [9u8; 32]));
+    assert_err(env.settle_pyth(id, &cranker), "InvalidPythAccount");
+    env.set_pyth(receiver, pyth_data(150 * PRICE, 50_000, t, false, feed));
+    assert_err(env.settle_pyth(id, &cranker), "InvalidPythAccount");
+    // Stale update (older than 120s), or published before the cover existed.
+    env.set_pyth(receiver, pyth_data(150 * PRICE, 50_000, t - 200, true, feed));
+    assert_err(env.settle_pyth(id, &cranker), "StalePrice");
+    // Too uncertain: confidence wider than 2% of price.
+    env.set_pyth(receiver, pyth_data(150 * PRICE, 4 * PRICE, t, true, feed));
+    assert_err(env.settle_pyth(id, &cranker), "PriceUncertain");
+
+    // The keeper's pushed price is irrelevant: it still says $200.
+    assert_eq!(env.config().price, 200 * PRICE);
+    env.set_pyth(receiver, pyth_data(181 * PRICE, 50_000, t, true, feed));
+    env.settle_pyth(id, &cranker).unwrap();
+    assert_eq!(env.cover(id).status, STATUS_PAID);
+    assert_eq!(env.usdc(&trader.pubkey()), 500 * USDC - premium + 1_000 * USDC);
+    assert_eq!(env.config().total_locked, 0);
+    assert_err(env.settle_pyth(id, &cranker), "CoverNotActive");
+}

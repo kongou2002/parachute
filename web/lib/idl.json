@@ -974,6 +974,191 @@
       "args": []
     },
     {
+      "name": "settle_cover_pyth",
+      "docs": [
+        "Pays out a cover using Pyth's own SOL/USD account as the price, so the",
+        "payout does not depend on the keeper or on any RPC being honest: the",
+        "program checks the account owner, feed id, full verification,",
+        "freshness and confidence itself. Anyone can call it."
+      ],
+      "discriminator": [
+        226,
+        151,
+        250,
+        236,
+        158,
+        101,
+        129,
+        94
+      ],
+      "accounts": [
+        {
+          "name": "cranker",
+          "docs": [
+            "Anyone can crank a settlement."
+          ],
+          "signer": true
+        },
+        {
+          "name": "config",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "usdc_mint",
+          "relations": [
+            "config"
+          ]
+        },
+        {
+          "name": "vault",
+          "writable": true,
+          "relations": [
+            "config"
+          ]
+        },
+        {
+          "name": "cover",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  118,
+                  101,
+                  114
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "cover.id",
+                "account": "Cover"
+              }
+            ]
+          }
+        },
+        {
+          "name": "owner_usdc",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "account",
+                "path": "cover.owner",
+                "account": "Cover"
+              },
+              {
+                "kind": "const",
+                "value": [
+                  6,
+                  221,
+                  246,
+                  225,
+                  215,
+                  101,
+                  161,
+                  147,
+                  217,
+                  203,
+                  225,
+                  70,
+                  206,
+                  235,
+                  121,
+                  172,
+                  28,
+                  180,
+                  133,
+                  237,
+                  95,
+                  91,
+                  55,
+                  145,
+                  58,
+                  140,
+                  245,
+                  133,
+                  126,
+                  255,
+                  0,
+                  169
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "usdc_mint"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                140,
+                151,
+                37,
+                143,
+                78,
+                36,
+                137,
+                241,
+                187,
+                61,
+                16,
+                41,
+                20,
+                142,
+                13,
+                131,
+                11,
+                90,
+                19,
+                153,
+                218,
+                255,
+                16,
+                132,
+                4,
+                142,
+                123,
+                216,
+                219,
+                233,
+                248,
+                89
+              ]
+            }
+          }
+        },
+        {
+          "name": "price_update",
+          "docs": [
+            "checked in the handler."
+          ]
+        },
+        {
+          "name": "token_program",
+          "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+        }
+      ],
+      "args": []
+    },
+    {
       "name": "update_price",
       "docs": [
         "Called by the off-chain oracle pusher with the latest SOL/USD price."
@@ -1288,6 +1473,16 @@
     },
     {
       "code": 6015,
+      "name": "InvalidPythAccount",
+      "msg": "Price account is not a verified Pyth SOL/USD update"
+    },
+    {
+      "code": 6016,
+      "name": "PriceUncertain",
+      "msg": "Pyth confidence interval is too wide"
+    },
+    {
+      "code": 6017,
       "name": "MathOverflow",
       "msg": "Math overflow"
     }

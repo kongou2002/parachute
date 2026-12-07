@@ -4,11 +4,14 @@ package main
 
 import (
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strconv"
 	"syscall"
 	"time"
@@ -48,15 +51,29 @@ func main() {
 	}
 	interval, _ := time.ParseDuration(env("TICK", "4s"))
 	demo := env("DEMO_MODE", "true") == "true"
-
-	k := &keeper.Keeper{
-		RPC:      rpc.New(env("RPC_URL", rpc.DevNet_RPC)),
-		Pyth:     pyth.New(env("PYTH_RPC_URL", rpc.DevNet_RPC)),
-		Addr:     addr,
-		Signer:   signer,
-		Interval: interval,
-		Log:      log,
+	demoToken := os.Getenv("DEMO_TOKEN")
+	listen := env("LISTEN", "127.0.0.1:8080")
+	if demo && demoToken == "" && !isLoopback(listen) {
+		// The shock endpoint moves the oracle price; never expose it unauthenticated.
+		log.Error("DEMO_MODE is on and LISTEN is not loopback: set DEMO_TOKEN or DEMO_MODE=false", "listen", listen)
+		os.Exit(1)
 	}
+
+	rpcURL := env("RPC_URL", rpc.DevNet_RPC)
+	k := &keeper.Keeper{
+		RPC: rpc.New(rpcURL),
+		// Read Pyth from PYTH_RPC_URL, falling back to RPC_URL, then public devnet.
+		Pyth:        pyth.New(os.Getenv("PYTH_RPC_URL"), rpcURL, rpc.DevNet_RPC),
+		Addr:        addr,
+		Signer:      signer,
+		Interval:    interval,
+		Log:         log,
+		HistoryFile: env("HISTORY_FILE", "data/price-history.json"),
+	}
+	if dir := filepath.Dir(k.HistoryFile); dir != "." {
+		_ = os.MkdirAll(dir, 0o755)
+	}
+	k.LoadHistory()
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -64,7 +81,10 @@ func main() {
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/health", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, map[string]any{"ok": true, "program": programID, "oracle": signer.PublicKey(), "demoMode": demo})
+		writeJSON(w, map[string]any{
+			"ok": true, "program": programID, "oracle": signer.PublicKey(),
+			"demoMode": demo, "demoNeedsToken": demoToken != "",
+		})
 	})
 	mux.HandleFunc("GET /api/price", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, k.Status())
@@ -104,6 +124,10 @@ func main() {
 			http.Error(w, "demo mode is off", http.StatusForbidden)
 			return
 		}
+		if demoToken != "" && subtle.ConstantTimeCompare([]byte(r.Header.Get("X-Demo-Token")), []byte(demoToken)) != 1 {
+			http.Error(w, "missing or wrong X-Demo-Token", http.StatusUnauthorized)
+			return
+		}
 		pct, err1 := strconv.ParseFloat(r.URL.Query().Get("pct"), 64)
 		secs, err2 := strconv.Atoi(env2(r.URL.Query().Get("seconds"), "90"))
 		if err1 != nil || err2 != nil || pct < -50 || pct > 50 || secs < 0 || secs > 600 {
@@ -113,7 +137,6 @@ func main() {
 		writeJSON(w, k.SetShock(pct, time.Duration(secs)*time.Second))
 	})
 
-	listen := env("LISTEN", "127.0.0.1:8080")
 	srv := &http.Server{Addr: listen, Handler: cors(mux), ReadHeaderTimeout: 5 * time.Second}
 	go func() {
 		<-ctx.Done()
@@ -148,10 +171,23 @@ func cors(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Access-Control-Allow-Origin", env("CORS_ORIGIN", "*"))
 		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, X-Demo-Token")
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+func isLoopback(addr string) bool {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return false
+	}
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }

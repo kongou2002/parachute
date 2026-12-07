@@ -95,6 +95,53 @@ func SettleCover(a Addresses, cranker solana.PublicKey, cover Cover) (solana.Ins
 	}, discriminator("global", "settle_cover")), nil
 }
 
+// SettleCoverPyth pays a cover using Pyth's on-chain price account; the
+// program checks that account itself, so the payout does not rely on the
+// keeper's pushed price.
+func SettleCoverPyth(a Addresses, cranker solana.PublicKey, cover Cover, priceUpdate solana.PublicKey) (solana.Instruction, error) {
+	ownerUsdc, _, err := solana.FindAssociatedTokenAddress(cover.Owner, a.UsdcMint)
+	if err != nil {
+		return nil, err
+	}
+	return solana.NewInstruction(a.Program, solana.AccountMetaSlice{
+		solana.Meta(cranker).SIGNER(),
+		solana.Meta(a.Config).WRITE(),
+		solana.Meta(a.UsdcMint),
+		solana.Meta(a.Vault).WRITE(),
+		solana.Meta(cover.Address).WRITE(),
+		solana.Meta(ownerUsdc).WRITE(),
+		solana.Meta(priceUpdate),
+		solana.Meta(solana.TokenProgramID),
+	}, discriminator("global", "settle_cover_pyth")), nil
+}
+
+func SetParams(a Addresses, admin, oracle solana.PublicKey, feeBps, sigmaBps, maxUtilBps uint16) solana.Instruction {
+	data := discriminator("global", "set_params")
+	data = append(data, oracle.Bytes()...)
+	data = append(data, u16(feeBps)...)
+	data = append(data, u16(sigmaBps)...)
+	data = append(data, u16(maxUtilBps)...)
+	return solana.NewInstruction(a.Program, solana.AccountMetaSlice{
+		solana.Meta(admin).SIGNER(),
+		solana.Meta(a.Config).WRITE(),
+	}, data)
+}
+
+func ClaimFees(a Addresses, admin solana.PublicKey) (solana.Instruction, error) {
+	adminUsdc, _, err := solana.FindAssociatedTokenAddress(admin, a.UsdcMint)
+	if err != nil {
+		return nil, err
+	}
+	return solana.NewInstruction(a.Program, solana.AccountMetaSlice{
+		solana.Meta(admin).SIGNER(),
+		solana.Meta(a.Config).WRITE(),
+		solana.Meta(a.UsdcMint),
+		solana.Meta(a.Vault).WRITE(),
+		solana.Meta(adminUsdc).WRITE(),
+		solana.Meta(solana.TokenProgramID),
+	}, discriminator("global", "claim_fees")), nil
+}
+
 func ExpireCover(a Addresses, cranker solana.PublicKey, cover Cover) solana.Instruction {
 	return solana.NewInstruction(a.Program, solana.AccountMetaSlice{
 		solana.Meta(cranker).SIGNER(),

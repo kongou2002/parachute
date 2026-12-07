@@ -61,7 +61,8 @@ async function main() {
   const afterBuy = await tokenBalance(conn, usdc);
   console.log(`cover #${id} bought, premium paid ${fmt(start - afterBuy)}`);
 
-  const res = await fetch(`${API}/api/demo/shock?pct=-11&seconds=120`, { method: "POST" });
+  const demoHeaders = process.env.DEMO_TOKEN ? { "X-Demo-Token": process.env.DEMO_TOKEN } : undefined;
+  const res = await fetch(`${API}/api/demo/shock?pct=-11&seconds=120`, { method: "POST", headers: demoHeaders });
   if (!res.ok) throw new Error("shock failed: " + (await res.text()));
   console.log("demo shock -11% sent, waiting for keeper…");
 
@@ -72,7 +73,7 @@ async function main() {
     if (c?.status === 1) {
       const end = await tokenBalance(conn, usdc);
       console.log(`PAID after ~${(i + 1) * 2}s: trader USDC ${fmt(end)} (received ${fmt(end - afterBuy)})`);
-      await fetch(`${API}/api/demo/shock?pct=0&seconds=0`, { method: "POST" });
+      await fetch(`${API}/api/demo/shock?pct=0&seconds=0`, { method: "POST", headers: demoHeaders });
       if (end - afterBuy !== BigInt(coverage * USDC)) throw new Error("payout amount mismatch");
       return;
     }

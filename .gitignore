@@ -12,3 +12,5 @@ backend/bin/
 web/.next/
 web/.env*.local
 .env
+
+backend/data/

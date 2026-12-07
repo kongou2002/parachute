@@ -20,7 +20,8 @@ Built for the Solana *Perps and Prediction Markets* hackathon.
 * **Always solvent.** Buying a cover locks the full payout in the vault. Locked funds cannot be withdrawn, and the vault refuses to lock more than 30% of NAV.
 * **Priced on-chain.** Premium = probability of touching the strike (reflection principle on a log-normal walk, daily vol σ) × 1.25 + 0.4% + utilisation × 2%. It rises as the strike gets closer, the duration longer, or the vault busier. The program computes it; the trader only sets a max premium.
 * **Volume-based platform fee.** The platform keeps 10% of each premium from wallets with under $10k lifetime cover, 7.5% from $10k–$100k, and 5% above $100k (tracked per wallet on-chain). The trader pays the same price; heavy traders leave more of the premium to LPs.
-* **Permissionless settlement.** Anyone can call `settle_cover` once the on-chain price touches the strike; the Go keeper does it within one tick (~4s).
+* **Trustless payouts from Pyth.** `settle_cover_pyth` reads Pyth's own SOL/USD `PriceUpdateV2` account and checks it on-chain: owner is the Pyth receiver program, feed id is SOL/USD, fully verified, published inside the cover window and under 120s old, confidence under 2%. Anyone can call it; the Go keeper does so within one tick (~4s). Payouts do not depend on the keeper's key or on any RPC being honest.
+* **Price feed for quotes.** The keeper reads the same Pyth account (via Helius, falling back to public devnet), refuses prices older than 60s or with confidence wider than 2%, and pushes the rest on-chain for premium pricing. If Pyth goes stale, nothing is pushed and the program stops selling cover after 120s.
 
 ## Repository
 
@@ -30,7 +31,8 @@ Built for the Solana *Perps and Prediction Markets* hackathon.
 | `programs/parachute/tests` | LiteSVM tests of the full flow and the guards |
 | `backend` | Go service: reads Pyth's on-chain SOL/USD account, pushes it on-chain, settles and expires covers, serves a small read API |
 | `web` | Next.js 16 app: protect a position, see your covers, deposit as LP |
-| `web/scripts/e2e.ts` | End-to-end check: buy cover, crash price, verify payout |
+| `web/scripts/e2e.ts` | End-to-end check: buy cover, demo crash, verify payout |
+| `web/scripts/e2e-pyth.ts` | End-to-end check of the trustless path: real Pyth price touches a strike, keeper settles with `settle_cover_pyth` |
 
 ## Run it
 
@@ -38,7 +40,8 @@ Prerequisites: Solana CLI, Anchor 1.2, Go 1.22+, Node 20+.
 
 ```bash
 anchor build
-cargo test -p parachute                 # 8 tests: pricing + LiteSVM flows
+cargo test -p parachute                 # 11 tests: pricing, Pyth parsing, LiteSVM flows
+cd backend && go test ./...             # Pyth checks + instruction layouts vs the IDL
 ```
 
 Deploy to devnet (the deployer needs ~2 SOL; get it from https://faucet.solana.com):
@@ -53,16 +56,20 @@ cd backend && go build -o bin/ ./cmd/... && \
 Run the backend and the web app:
 
 ```bash
-cd backend && PROGRAM_ID=<program id> ORACLE_KEYPAIR=../.keys/deployer.json ./bin/parachute
+cd backend && PROGRAM_ID=<program id> RPC_URL=<rpc> DEMO_TOKEN=<secret> ORACLE_KEYPAIR=../.keys/deployer.json ./bin/parachute
 cd web && cp .env.example .env.local && npm install && npm run dev
 ```
 
-Open http://localhost:3000, connect a devnet wallet, press **Get 1,000 test USDC**, then protect a position. The demo buttons under the chart shift the oracle price ±11% for 90 seconds so you can watch a payout without waiting for the market.
+Open http://localhost:3000, connect a devnet wallet, press **Get 1,000 test USDC**, then protect a position. The demo buttons under the chart shift the keeper's pushed price ±11% for 90 seconds so you can watch a payout without waiting for the market; that path settles with `settle_cover` against the shifted price. The shock endpoint needs `X-Demo-Token` when `DEMO_TOKEN` is set, the backend refuses to start on a public address with demo mode on and no token, and `DEMO_MODE=false` removes it (the web hides the buttons).
+
+Backend environment: `RPC_URL`, `PYTH_RPC_URL` (defaults to `RPC_URL`, then public devnet), `DEMO_MODE`, `DEMO_TOKEN`, `HISTORY_FILE` (price chart kept across restarts, default `data/price-history.json`), `LISTEN`.
+
+Admin: `./bin/admin status`, `./bin/admin set-params -fee-bps 1000 -sigma-bps 450 -max-util-bps 3000`, `./bin/admin claim-fees`.
 
 ## Limitations and next steps
 
-* **Oracle trust.** The program trusts a price pushed by the keeper's key (read from Pyth's on-chain account). Next: verify Pyth `PriceUpdateV2` accounts directly in `settle_cover`, and disable demo shocks outside devnet.
-* **Touch detection is discrete.** A wick between two keeper ticks is missed. Next: settle against Pyth price updates with publish-time ranges, or use the exchange's own liquidation event.
+* **Two settlement paths on devnet.** `settle_cover_pyth` is trustless; `settle_cover` (keeper-pushed price) stays so the demo shock works. On mainnet, `settle_cover` and the demo endpoint would be removed. Premium quotes still use the keeper-pushed price.
+* **Touch detection is discrete.** Pyth's devnet account updates every ~5-15s and the keeper checks every 4s, so a wick shorter than that can be missed. Next: settle against signed Pyth updates covering a time range, or use the exchange's own liquidation event.
 * **Position is entered by hand.** The trader types their liquidation price. Next: read positions from Phoenix / Jupiter / Drift and buy cover in the same transaction as opening the position.
 * **LP risk.** Payouts are correlated: a crash triggers many long covers at once. The utilisation cap and utilisation-based premium limit this, but the vault can still lose money.
 * Test USDC is minted by the program's faucet; nothing here uses real funds.

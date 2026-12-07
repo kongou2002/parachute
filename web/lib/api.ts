@@ -33,9 +33,14 @@ async function get<T>(path: string): Promise<T> {
 export const api = {
   price: () => get<PriceStatus>("/api/price"),
   covers: (owner?: string) => get<CoverRow[]>("/api/covers" + (owner ? `?owner=${owner}` : "")),
-  health: () => get<{ ok: boolean; demoMode: boolean }>("/api/health"),
+  health: () => get<{ ok: boolean; demoMode: boolean; demoNeedsToken?: boolean }>("/api/health"),
   shock: async (pct: number, seconds = 90) => {
-    const res = await fetch(`${API_URL}/api/demo/shock?pct=${pct}&seconds=${seconds}`, { method: "POST" });
+    // Only set NEXT_PUBLIC_DEMO_TOKEN in a local .env: anything NEXT_PUBLIC_ ships to the browser.
+    const token = process.env.NEXT_PUBLIC_DEMO_TOKEN;
+    const res = await fetch(`${API_URL}/api/demo/shock?pct=${pct}&seconds=${seconds}`, {
+      method: "POST",
+      headers: token ? { "X-Demo-Token": token } : undefined,
+    });
     if (!res.ok) throw new Error(await res.text());
   },
 };

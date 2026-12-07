@@ -14,6 +14,7 @@ use anchor_spl::associated_token::AssociatedToken;
 use anchor_spl::token::{self, Burn, Mint, MintTo, Token, TokenAccount, Transfer};
 
 pub mod pricing;
+pub mod pyth;
 
 declare_id!("8VKFRRQCt5G4fUnEnnuAbzFdyRUehJjokFfQnujbWvoq");
 
@@ -317,6 +318,52 @@ pub mod parachute {
         Ok(())
     }
 
+    /// Pays out a cover using Pyth's own SOL/USD account as the price, so the
+    /// payout does not depend on the keeper or on any RPC being honest: the
+    /// program checks the account owner, feed id, full verification,
+    /// freshness and confidence itself. Anyone can call it.
+    pub fn settle_cover_pyth(ctx: Context<SettleCoverPyth>) -> Result<()> {
+        let now = Clock::get()?.unix_timestamp;
+        let info = &ctx.accounts.price_update;
+        require_keys_eq!(*info.owner, pyth::RECEIVER_PROGRAM, ParachuteError::InvalidPythAccount);
+        let p = pyth::parse_price_update(&info.try_borrow_data()?).map_err(|_| error!(ParachuteError::InvalidPythAccount))?;
+
+        let config = &mut ctx.accounts.config;
+        let cover = &mut ctx.accounts.cover;
+        require!(cover.status == STATUS_ACTIVE, ParachuteError::CoverNotActive);
+        require!(now <= cover.expires_at, ParachuteError::CoverExpired);
+        require!(now - p.publish_time <= MAX_PRICE_AGE_SECS, ParachuteError::StalePrice);
+        require!(
+            p.publish_time >= cover.created_at && p.publish_time <= cover.expires_at,
+            ParachuteError::StalePrice
+        );
+        // Reject prices Pyth itself is unsure about (confidence wider than 2%).
+        require!(p.conf.saturating_mul(50) <= p.price, ParachuteError::PriceUncertain);
+        let touched = match cover.direction {
+            DIRECTION_BELOW => p.price <= cover.strike,
+            _ => p.price >= cover.strike,
+        };
+        require!(touched, ParachuteError::StrikeNotTouched);
+
+        let seeds: &[&[u8]] = &[b"config", &[config.bump]];
+        token::transfer(
+            CpiContext::new_with_signer(
+                ctx.accounts.token_program.key(),
+                Transfer {
+                    from: ctx.accounts.vault.to_account_info(),
+                    to: ctx.accounts.owner_usdc.to_account_info(),
+                    authority: config.to_account_info(),
+                },
+                &[seeds],
+            ),
+            cover.coverage,
+        )?;
+        config.total_locked = config.total_locked.checked_sub(cover.coverage).ok_or(ParachuteError::MathOverflow)?;
+        cover.status = STATUS_PAID;
+        emit!(CoverSettled { id: cover.id, owner: cover.owner, payout: cover.coverage, price: p.price });
+        Ok(())
+    }
+
     /// Releases the locked collateral of a cover that expired untouched.
     /// The premium stays in the vault as LP profit.
     pub fn expire_cover(ctx: Context<ExpireCover>) -> Result<()> {
@@ -594,6 +641,29 @@ pub struct SettleCover<'info> {
 }
 
 #[derive(Accounts)]
+pub struct SettleCoverPyth<'info> {
+    /// Anyone can crank a settlement.
+    pub cranker: Signer<'info>,
+    #[account(mut, seeds = [b"config"], bump = config.bump, has_one = vault, has_one = usdc_mint)]
+    pub config: Account<'info, Config>,
+    pub usdc_mint: Account<'info, Mint>,
+    #[account(mut)]
+    pub vault: Account<'info, TokenAccount>,
+    #[account(mut, seeds = [b"cover", cover.id.to_le_bytes().as_ref()], bump = cover.bump)]
+    pub cover: Account<'info, Cover>,
+    #[account(
+        mut,
+        associated_token::mint = usdc_mint,
+        associated_token::authority = cover.owner,
+    )]
+    pub owner_usdc: Account<'info, TokenAccount>,
+    /// CHECK: owner, discriminator, feed id and verification level are
+    /// checked in the handler.
+    pub price_update: UncheckedAccount<'info>,
+    pub token_program: Program<'info, Token>,
+}
+
+#[derive(Accounts)]
 pub struct ExpireCover<'info> {
     pub cranker: Signer<'info>,
     #[account(mut, seeds = [b"config"], bump = config.bump)]
@@ -695,6 +765,10 @@ pub enum ParachuteError {
     CoverNotExpired,
     #[msg("Oracle price has not touched the strike")]
     StrikeNotTouched,
+    #[msg("Price account is not a verified Pyth SOL/USD update")]
+    InvalidPythAccount,
+    #[msg("Pyth confidence interval is too wide")]
+    PriceUncertain,
     #[msg("Math overflow")]
     MathOverflow,
 }

@@ -75,6 +75,7 @@ export function App() {
   const [covPct, setCovPct] = useState(100);
   const [duration, setDuration] = useState(86_400);
   const [depositAmt, setDepositAmt] = useState("1000");
+  const [demoMode, setDemoMode] = useState(false);
 
   const toast = useCallback((x: Omit<Toast, "id">) => {
     const id = Math.random();
@@ -100,9 +101,17 @@ export function App() {
       tick();
     }, 0);
     const i = setInterval(tick, 1000);
+    // Back/forward between tabs: each tab switch is a history entry.
+    const onPop = () => {
+      const h = window.location.hash.slice(1);
+      setTab(TABS.includes(h as Tab) ? (h as Tab) : "protect");
+    };
+    window.addEventListener("popstate", onPop);
+    api.health().then((h) => setDemoMode(h.demoMode), () => setDemoMode(false));
     return () => {
       clearTimeout(first);
       clearInterval(i);
+      window.removeEventListener("popstate", onPop);
     };
   }, []);
 
@@ -272,9 +281,16 @@ export function App() {
   }
 
   async function withdraw() {
-    if (!wallet.publicKey || shareBal === 0n) return;
-    const sig = await send("withdraw", [withdrawIx(wallet.publicKey, shareBal)]);
-    if (sig) toast({ title: t.tWithdraw, body: usd(shareValue, 2), kind: "g", sig });
+    if (!wallet.publicKey || shareBal === 0n || !vault || vault.nav === 0n) return;
+    const amt = Number(depositAmt);
+    if (!(amt > 0)) return toast({ title: t.tFailed, body: t.eAmount, kind: "b" });
+    // Shares to burn for `amt` USDC, rounded up; withdrawing (almost) all burns every share.
+    const want = BigInt(Math.round(amt * USDC));
+    let shares = (want * vault.shareSupply + vault.nav - 1n) / vault.nav;
+    if (shares >= shareBal || amt >= shareValue - 0.01) shares = shareBal;
+    const value = (Number(shares) * Number(vault.nav)) / Number(vault.shareSupply) / USDC;
+    const sig = await send("withdraw", [withdrawIx(wallet.publicKey, shares)]);
+    if (sig) toast({ title: t.tWithdraw, body: usd(value, 2), kind: "g", sig });
   }
 
   async function shock(pct: number) {
@@ -287,8 +303,9 @@ export function App() {
   }
 
   function go(k: Tab) {
+    if (k === tab) return;
     setTab(k);
-    history.replaceState(null, "", k === "protect" ? window.location.pathname : "#" + k);
+    history.pushState(null, "", k === "protect" ? window.location.pathname : "#" + k);
   }
 
   function switchLang() {
@@ -366,12 +383,12 @@ export function App() {
                   </div>
                 </div>
                 <PriceChart history={priceStatus?.history ?? []} covers={activeCovers} liqPreview={strikeOk ? liq : 0} label={t.liqPx} coverLabel={t.coverLine} waiting={t.waiting} />
-                <div className="demo">
+                {demoMode && <div className="demo">
                   <span className="demo-lbl" data-tip={t.demoTip}>{t.demoLbl} ⓘ</span>
                   <button onClick={() => shock(-11)}>↓ 11%</button>
                   <button onClick={() => shock(11)}>↑ 11%</button>
                   <button onClick={() => shock(0)}>{t.demoReset}</button>
-                </div>
+                </div>}
               </div>
               <div className="card">
                 <h2>{t.myActive}</h2>
@@ -506,6 +523,12 @@ export function App() {
                     <button className="btn2" onClick={() => openWallet(true)}>{t.connect}</button>
                   )}
                 </div>
+                {wallet.publicKey && shareBal > 0n && (
+                  <div className="hint">
+                    {t.canWithdraw}{" "}
+                    <button className="link num" onClick={() => setDepositAmt((Math.floor(shareValue * 100) / 100).toFixed(2))}>{usd(shareValue)}</button>
+                  </div>
+                )}
               </div>
               <div className="card">
                 <h2>{t.riskTitle}</h2>
