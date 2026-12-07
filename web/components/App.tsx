@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useConnection, useWallet } from "@solana/wallet-adapter-react";
 import { WalletMultiButton, useWalletModal } from "@solana/wallet-adapter-react-ui";
 import { Transaction, type TransactionInstruction } from "@solana/web3.js";
-import { api, type CoverRow, type PriceStatus, type VenuePosition } from "@/lib/api";
+import { api, type Activity, type ActivityEvent, type CoverRow, type PriceStatus, type VenuePosition } from "@/lib/api";
 import {
   ADDR,
   DIRECTION_ABOVE,
@@ -64,6 +64,7 @@ export function App() {
   const [usdcBal, setUsdcBal] = useState(0n);
   const [shareBal, setShareBal] = useState(0n);
   const [volume, setVolume] = useState(0);
+  const [activity, setActivity] = useState<Activity | null>(null);
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [busy, setBusy] = useState<string | null>(null);
 
@@ -145,18 +146,21 @@ export function App() {
       setCovers([...c.value].sort((a, b) => b.id - a.id));
     }
     if (wallet.publicKey) {
-      const [u, s, vol] = await Promise.all([
+      const [u, s, vol, act] = await Promise.all([
         tokenBalance(connection, ata(wallet.publicKey, ADDR.usdcMint)),
         tokenBalance(connection, ata(wallet.publicKey, ADDR.shareMint)),
         traderVolume(connection, wallet.publicKey).catch(() => 0),
+        api.activity(wallet.publicKey.toBase58()).catch(() => null),
       ]);
       setUsdcBal(u);
       setShareBal(s);
       setVolume(vol);
+      if (act) setActivity(act);
     } else {
       setUsdcBal(0n);
       setShareBal(0n);
       setVolume(0);
+      setActivity(null);
     }
   }, [connection, wallet.publicKey, toast]);
 
@@ -327,6 +331,10 @@ export function App() {
 
   const shareValue = vault && vault.shareSupply > 0n ? (Number(shareBal) * Number(vault.nav)) / Number(vault.shareSupply) / USDC : 0;
   const activeCovers = covers.filter((c) => c.status === 0);
+  // LP profit = what the shares are worth now + what was taken out − what was put in.
+  const lpPnl = activity && activity.summary.deposited > 0
+    ? shareValue + fromMicro(activity.summary.withdrawn) - fromMicro(activity.summary.deposited)
+    : null;
   const capTotal = vault ? (nav * vault.config.maxUtilBps) / 10_000 : 0;
   const durLabel = DURATIONS.find((d) => d.secs === duration)?.label ?? "";
   const ctaAction = !wallet.publicKey ? () => openWallet(true) : buy;
@@ -500,6 +508,12 @@ export function App() {
             <CoverTable covers={covers} now={now} t={t} empty={wallet.publicKey ? t.noCovers : t.eConnect} action={wallet.publicKey ? { label: t.goProtect, onClick: () => go("protect") } : { label: t.connect, onClick: () => openWallet(true) }} />
           </div>
         )}
+        {tab === "covers" && wallet.publicKey && (
+          <div className="card" style={{ marginTop: 12 }}>
+            <h2>{t.actTitle}</h2>
+            <ActivityTable events={activity?.events ?? []} t={t} />
+          </div>
+        )}
 
         {tab === "earn" && (
           <>
@@ -512,7 +526,11 @@ export function App() {
                 <span className="sub num">{t.capLeft(usd(Math.max(0, capacity), 0))}</span>
               </div>
               <div className="card stat-card"><span className="lbl">{t.fees}</span><div className="big num">{usd(vault ? fromMicro(vault.config.platformFees) : 0)}</div></div>
-              <div className="card stat-card hl"><span className="lbl">{t.yourDep}</span><div className="big num">{usd(shareValue)}</div></div>
+              <div className="card stat-card hl">
+                <span className="lbl">{t.yourDep}</span>
+                <div className="big num">{usd(shareValue)}</div>
+                {lpPnl !== null && <span className={"sub num " + (lpPnl >= 0 ? "long" : "short")} data-tip={t.pnlTip}>{t.pnl} {lpPnl >= 0 ? "+" : ""}{usd(lpPnl)}</span>}
+              </div>
             </div>
             <div className="two">
               <div className="card">
@@ -567,6 +585,36 @@ export function App() {
         ))}
       </div>
     </>
+  );
+}
+
+function ActivityTable({ events, t }: { events: ActivityEvent[]; t: (typeof T)["vi"] }) {
+  if (!events.length) return <div className="empty"><span>{t.actNone}</span></div>;
+  const label: Record<string, string> = { deposit: t.actDeposit, withdraw: t.actWithdraw, buy: t.actBuy, payout: t.actPayout };
+  const sign: Record<string, string> = { deposit: "−", withdraw: "+", buy: "−", payout: "+" };
+  return (
+    <div className="tw">
+      <table>
+        <thead>
+          <tr><th>{t.actWhen}</th><th>{t.actWhat}</th><th>{t.actDetail}</th><th>{t.actAmount}</th><th></th></tr>
+        </thead>
+        <tbody>
+          {events.map((e) => (
+            <tr key={e.sig + e.kind}>
+              <td className="num muted">{e.time ? new Date(e.time * 1000).toLocaleString() : "—"}</td>
+              <td><span className={"tag " + (e.kind === "payout" || e.kind === "withdraw" ? "tg-l" : e.kind === "buy" ? "tg-a" : "tg-m")}>{label[e.kind] ?? e.kind}</span></td>
+              <td className="num muted">
+                {e.kind === "buy" && <>#{e.coverId} · SOL {e.direction === 0 ? "≤" : "≥"} {usd(fromMicro(e.strike ?? 0))} · {usd(fromMicro(e.coverage ?? 0), 0)}{e.feeBps ? ` · ${t.feeShort} ${e.feeBps / 100}%` : ""}</>}
+                {e.kind === "payout" && <>#{e.coverId} · SOL {usd(fromMicro(e.price ?? 0))}</>}
+                {(e.kind === "deposit" || e.kind === "withdraw") && <>{(Number(e.shares ?? 0) / USDC).toLocaleString("en-US", { maximumFractionDigits: 2 })} {t.actShares}</>}
+              </td>
+              <td className={"num " + (sign[e.kind] === "+" ? "long" : "")}>{sign[e.kind]}{usd(fromMicro(e.usdc))}</td>
+              <td><a href={explorer(e.sig)} target="_blank" rel="noreferrer">↗</a></td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
   );
 }
 

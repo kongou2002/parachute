@@ -20,6 +20,7 @@ import (
 	"github.com/gagliardetto/solana-go"
 	"github.com/gagliardetto/solana-go/rpc"
 
+	"parachute/backend/internal/indexer"
 	"parachute/backend/internal/keeper"
 	"parachute/backend/internal/program"
 	"parachute/backend/internal/pyth"
@@ -77,9 +78,16 @@ func main() {
 	}
 	k.LoadHistory()
 
+	idx := &indexer.Indexer{
+		RPC: k.RPC, Program: programID, Vault: addr.Vault, Log: log,
+		File: env("ACTIVITY_FILE", "data/activity.json"),
+	}
+	idx.Load()
+
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	go k.Run(ctx)
+	go idx.Run(ctx, 10*time.Second)
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/health", func(w http.ResponseWriter, r *http.Request) {
@@ -120,6 +128,14 @@ func main() {
 			return
 		}
 		writeJSON(w, covers)
+	})
+	mux.HandleFunc("GET /api/activity", func(w http.ResponseWriter, r *http.Request) {
+		wallet := r.URL.Query().Get("wallet")
+		if _, err := solana.PublicKeyFromBase58(wallet); err != nil {
+			httpError(w, fmt.Errorf("wallet must be a base58 address"), http.StatusBadRequest)
+			return
+		}
+		writeJSON(w, map[string]any{"events": idx.Activity(wallet), "summary": idx.Summary(wallet)})
 	})
 	venueClient := venues.New()
 	mux.HandleFunc("GET /api/positions", func(w http.ResponseWriter, r *http.Request) {
