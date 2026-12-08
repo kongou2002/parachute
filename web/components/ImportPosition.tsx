@@ -39,19 +39,19 @@ export function ImportPosition({ t, connected, onPick }: {
   return (
     <details className="import">
       <summary>{t.impTitle}</summary>
-      <div className="hint" style={{ marginTop: 6 }}>{t.impDesc}</div>
-      <div className="inp" style={{ marginTop: 8 }}>
+      <p className="imp-desc">{t.impDesc}</p>
+      <div className="imp-search">
         <input placeholder={t.impPlaceholder} value={wallet} onChange={(e) => setWallet(e.target.value.trim())} spellCheck={false} />
-        {connected && !wallet && <button onClick={() => { setWallet(connected); look(connected); }}>{t.impMine}</button>}
-        <button onClick={() => look(wallet)} disabled={!wallet || busy}>{busy ? "…" : t.impFind}</button>
+        {connected && !wallet && <button className="btn ghost sm" onClick={() => { setWallet(connected); look(connected); }}>{t.impMine}</button>}
+        <button className="btn ghost sm" onClick={() => look(wallet)} disabled={!wallet || busy}>{busy ? "…" : t.impFind}</button>
       </div>
-      {err && <div className="err">{err}</div>}
-      {list && list.length === 0 && !err && <div className="hint">{t.impNone}</div>}
+      {err && <div className="imp-note err">{err}</div>}
+      {list && list.length === 0 && !err && <div className="imp-note">{t.impNone}</div>}
       {list && list.length > 0 && (
         <div className="imp-list">
           {list.map((p) => (
             <button key={p.venue + p.id} className={"imp-row" + (picked === p.id ? " on" : "")} onClick={() => { setPicked(p.id); onPick(p); }}>
-              <span className="tag tg-m">{VENUE[p.venue] ?? p.venue}</span>
+              <span className="badge">{VENUE[p.venue] ?? p.venue}</span>
               <span className={p.side === "long" ? "long" : "short"}>{p.side === "long" ? "Long" : "Short"}</span>
               <span className="num">{p.leverage ? p.leverage.toFixed(1) + "x" : ""}</span>
               <span className="num muted">{usd(p.sizeUsd)}</span>
